@@ -1,34 +1,32 @@
 """
-Parser factory for creating thinking and tool parsers based on manual configuration.
+Parser factory for creating thinking and tool parsers.
 
-This module provides a centralized way to create parsers through explicit
-manual specification. Parsers are only created when explicitly requested.
+This module supports explicit parser selection and model-type defaults for
+common model families.
 """
 
-from typing import Any, Callable, Dict, Optional, Tuple
-
+from typing import Optional, Dict, Any, Tuple, Callable
 from loguru import logger
-
-from . import (
-    Glm4MoEThinkingParser,
-    Glm4MoEToolParser,
-    HarmonyParser,
-    MinimaxThinkingParser,
-    MinimaxToolParser,
-    Qwen3MoEThinkingParser,
-    Qwen3MoEToolParser,
-    Qwen3NextThinkingParser,
-    Qwen3NextToolParser,
-    Qwen3ThinkingParser,
+from app.handler.parser import (
     Qwen3ToolParser,
-    Qwen3VLThinkingParser,
+    Qwen3ThinkingParser,
+    HarmonyParser,
+    Glm4MoEToolParser,
+    Glm4MoEThinkingParser,
+    Qwen3CoderToolParser,
+    Qwen3CoderThinkingParser,
+    Qwen3MoEToolParser,
+    Qwen3MoEThinkingParser,
+    Qwen3NextToolParser,
+    Qwen3NextThinkingParser,
     Qwen3VLToolParser,
-    HermesThinkingParser,
-    HermesToolParser,
-    Llama4PythonicToolParser,
+    Qwen3VLThinkingParser,
+    MinimaxToolParser,
+    MinimaxThinkingParser,
 )
-from .glm4_moe import Glm4MoEMessageConverter
-from .minimax import MiniMaxMessageConverter
+from app.handler.parser.glm4_moe import Glm4MoEMessageConverter
+from app.handler.parser.minimax import MiniMaxMessageConverter
+
 
 # Registry mapping parser names to their classes
 PARSER_REGISTRY: Dict[str, Dict[str, Callable]] = {
@@ -39,6 +37,10 @@ PARSER_REGISTRY: Dict[str, Dict[str, Callable]] = {
     "glm4_moe": {
         "thinking": Glm4MoEThinkingParser,
         "tool": Glm4MoEToolParser,
+    },
+    "qwen3_coder": {
+        "thinking": Qwen3CoderThinkingParser,
+        "tool": Qwen3CoderToolParser,
     },
     "qwen3_moe": {
         "thinking": Qwen3MoEThinkingParser,
@@ -60,13 +62,6 @@ PARSER_REGISTRY: Dict[str, Dict[str, Callable]] = {
         "thinking": MinimaxThinkingParser,
         "tool": MinimaxToolParser,
     },
-    "hermes": {
-        "thinking": HermesThinkingParser,
-        "tool": HermesToolParser,
-    },
-    "llama4_pythonic": {
-        "tool": Llama4PythonicToolParser,
-    },
 }
 
 # Registry mapping model types to their converter classes
@@ -85,6 +80,11 @@ PARSER_METADATA: Dict[str, Dict[str, Any]] = {
     "glm4_moe": {
         "respects_enable_thinking": True,
         "needs_redacted_reasoning_prefix": False,
+        "has_special_parsing": False,
+    },
+    "qwen3_coder": {
+        "respects_enable_thinking": False,
+        "needs_redacted_reasoning_prefix": False,  # Needs prefix for both stream and response
         "has_special_parsing": False,
     },
     "qwen3_moe": {
@@ -112,16 +112,16 @@ PARSER_METADATA: Dict[str, Dict[str, Any]] = {
         "needs_redacted_reasoning_prefix": True,  # Needs prefix for both stream and response
         "has_special_parsing": False,
     },
-    "hermes": {
-        "respects_enable_thinking": False,
-        "needs_redacted_reasoning_prefix": False,  # Needs prefix for both stream and response
-        "has_special_parsing": False,
-    },
-    "llama4_pythonic": {
-        "respects_enable_thinking": False,
-        "needs_redacted_reasoning_prefix": False,
-        "has_special_parsing": False,
-    },
+}
+
+DEFAULT_MODEL_PARSERS: Dict[str, str] = {
+    "qwen3": "qwen3",
+    "glm4_moe": "glm4_moe",
+    "qwen3_coder": "qwen3_coder",
+    "qwen3_moe": "qwen3_moe",
+    "qwen3_next": "qwen3_next",
+    "qwen3_vl": "qwen3_vl",
+    "minimax": "minimax",
 }
 
 
@@ -165,49 +165,54 @@ class ParserFactory:
         manual_tool_parser: Optional[str] = None,
     ) -> Tuple[Optional[Any], Optional[Any]]:
         """
-        Create thinking and tool parsers based on manual configuration.
+        Create thinking and tool parsers based on manual configuration or defaults.
 
-        Parsers are only created when explicitly specified. If no parsers are
-        specified, both will be None.
+        Parameters
+        ----------
+        model_type : str
+            Identifier for the model; determines default parser selection.
+        manual_reasoning_parser : str | None, optional
+            Manually specified reasoning parser name.
+        manual_tool_parser : str | None, optional
+            Manually specified tool parser name.
 
-        Args:
-            model_type: The type of the model (for logging/debugging purposes)
-            tools: Whether tools are available (for logging/debugging purposes)
-            enable_thinking: Whether thinking/reasoning is enabled (for logging/debugging purposes)
-            manual_reasoning_parser: Manually specified reasoning parser name
-            manual_tool_parser: Manually specified tool parser name
-
-        Returns:
-            Tuple of (thinking_parser, tool_parser). Both will be None if not specified.
+        Returns
+        -------
+        Tuple[Optional[Any], Optional[Any]]
+            Instantiated reasoning and tool parsers if resolved, otherwise ``None`` values.
         """
         # Handle unified parsers (harmony) - handles both thinking and tools
         if manual_reasoning_parser == "harmony" or manual_tool_parser == "harmony":
             harmony_parser = ParserFactory.create_parser("harmony", "unified")
             if harmony_parser:
                 return harmony_parser, None
-            logger.warning("Failed to create Harmony parser")
+            logger.warning(f"Failed to create Harmony parser")
 
-        # Create reasoning parser if explicitly specified
+        default_parser_name = DEFAULT_MODEL_PARSERS.get(model_type)
+
+        # Create reasoning parser based on manual override or default
         thinking_parser = None
-        if manual_reasoning_parser:
-            parser_instance = ParserFactory.create_parser(manual_reasoning_parser, "thinking")
+        reasoning_parser_name = manual_reasoning_parser or default_parser_name
+        if reasoning_parser_name:
+            parser_instance = ParserFactory.create_parser(reasoning_parser_name, "thinking")
             if parser_instance is not None:
                 thinking_parser = parser_instance
             else:
                 logger.warning(
-                    f"Failed to create thinking parser '{manual_reasoning_parser}' "
+                    f"Failed to create thinking parser '{reasoning_parser_name}' "
                     f"for model type '{model_type}'"
                 )
 
-        # Create tool parser if explicitly specified
+        # Create tool parser based on manual override or default
         tool_parser = None
-        if manual_tool_parser:
-            parser_instance = ParserFactory.create_parser(manual_tool_parser, "tool")
+        tool_parser_name = manual_tool_parser or default_parser_name
+        if tool_parser_name:
+            parser_instance = ParserFactory.create_parser(tool_parser_name, "tool")
             if parser_instance is not None:
                 tool_parser = parser_instance
             else:
                 logger.warning(
-                    f"Failed to create tool parser '{manual_tool_parser}' "
+                    f"Failed to create tool parser '{tool_parser_name}' "
                     f"for model type '{model_type}'"
                 )
 
